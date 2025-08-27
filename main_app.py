@@ -21,7 +21,7 @@ import requests
 import threading
 import http.server
 import socketserver
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import urlparse
 from PIL import Image, ImageDraw, ImageFont
 
 # Google API client and errors
@@ -232,7 +232,9 @@ def generate_qr_code(data: str, file_path: str, size: int, corner_radius: int) -
         qr = qrcode.QRCode(version=1, error_correction=qrcode.constants.ERROR_CORRECT_L, box_size=10, border=2)
         qr.add_data(data)
         qr.make(fit=True)
-        img = qr.make_image(fill_color="black", back_color="white").convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+        # Ensure a PIL Image is created to use .convert() and .resize()
+        img = qr.make_image(fill_color="black", back_color="white").convert("RGBA")
+        img = img.resize((size, size), Image.Resampling.LANCZOS)
 
         mask = Image.new('L', (size, size), 0)
         draw = ImageDraw.Draw(mask)
@@ -263,30 +265,30 @@ def create_ticket_image(output_path: str, name: str, qr_code_path: str) -> bool:
 
         try:
             # Use font size from config
-            font = ImageFont.truetype(local_font_path, config.DETECTED_FONT_SIZE)
-        except IOError:
-            print(f"⚠️ Warning: Font from URL '{config.FONT_PATH}' could not be loaded. Using default font.")
+            font = ImageFont.truetype(local_font_path, int(config.DETECTED_FONT_SIZE or 40))
+        except (IOError, TypeError):
+            print(f"⚠️ Warning: Font from URL '{config.FONT_PATH}' could not be loaded or size is invalid. Using default font.")
             font = ImageFont.load_default()
-
         # --- Position and draw the name with the new style ---
-        text_bbox = draw.textbbox((0, 0), name, font=font)
-        text_width = text_bbox[2] - text_bbox[0]
-        
-        # Center the text horizontally
-        text_x = (base_img.width - text_width) / 2
         # Use Y position from config
-        text_y = config.DETECTED_NAME_TEXT_Y_POS
-        draw.text((text_x, text_y), name, font=font, fill=config.TEXT_COLOR)
+        text_y = int(config.DETECTED_NAME_TEXT_Y_POS or 0)
+        text_x = int(config.DETECTED_NAME_TEXT_X_POS or base_img.width / 2)
+
+        # Center the text horizontally and draw it
+        draw.text((text_x, text_y), name, font=font, fill=config.TEXT_COLOR or "black", anchor="mt")
 
         # --- Position and paste the QR code ---
         qr_img = Image.open(qr_code_path).convert("RGBA")
         
-        # Center the QR code horizontally
-        qr_x = (base_img.width - qr_img.width) / 2
         # Use Y position from config
-        qr_y = config.DETECTED_QR_CODE_Y_POS
+        qr_y = int(config.DETECTED_QR_CODE_Y_POS or 0)
         
-        base_img.paste(qr_img, (int(qr_x), int(qr_y)), qr_img)
+        # Center the QR code horizontally
+        qr_x = int(config.DETECTED_QR_CODE_X_POS or 0)
+
+        base_img.paste(qr_img, (qr_x, qr_y), qr_img)
+
+        base_img.save(output_path)
 
         base_img.save(output_path)
         print(f"✅ Personalized ticket created: {output_path}")
@@ -307,7 +309,7 @@ def send_ticket_email(recipient_email: str, recipient_name: str, ticket_file_pat
 
         email_body = message_template.replace('{name}', recipient_name)
         msg = MIMEMultipart()
-        msg['From'] = config.SENDER_EMAIL
+        msg['From'] = config.SENDER_EMAIL or ""
         msg['To'] = recipient_email
         msg['Subject'] = "Your Event E-Ticket is Here!"
         # CORRECTED: Send email as HTML
@@ -319,7 +321,7 @@ def send_ticket_email(recipient_email: str, recipient_name: str, ticket_file_pat
             msg.attach(img)
 
         with smtplib.SMTP_SSL('smtp.gmail.com', 465) as smtp:
-            smtp.login(config.SENDER_EMAIL, config.SENDER_APP_PASSWORD)
+            smtp.login(config.SENDER_EMAIL or "", config.SENDER_APP_PASSWORD or "")
             smtp.send_message(msg)
         print(f"✅ Email with ticket successfully sent to {recipient_email}.")
         return True
@@ -365,9 +367,9 @@ def main():
         exit(1)
 
     try:
-        spreadsheet_id = get_spreadsheet_id_from_url(config.MAIN_SHEET_LINK)
-        tickets_folder_id = get_folder_id_from_url(config.TICKETS_FOLDER_ID)
-        qr_codes_folder_id = get_folder_id_from_url(config.QR_CODES_FOLDER_ID)
+        spreadsheet_id = get_spreadsheet_id_from_url(config.MAIN_SHEET_LINK or "")
+        # tickets_folder_id = get_folder_id_from_url(config.TICKETS_FOLDER_ID or "")
+        # qr_codes_folder_id = get_folder_id_from_url(config.QR_CODES_FOLDER_ID or "")
     except ValueError as e:
         log_error(f"❌ CRITICAL: {e}. Check your links in the .env file.")
         exit(1)
@@ -446,7 +448,11 @@ def main():
                 qr_path = os.path.join("temp", qr_filename)
                 
                 # Use QR code size from config and set a corner radius
-                if not generate_qr_code(attendee_id, qr_path, config.DETECTED_QR_CODE_TARGET_SIZE, 30):
+                try:
+                    qr_size = int(config.DETECTED_QR_CODE_TARGET_SIZE or 100)
+                except (ValueError, TypeError):
+                    qr_size = 100 # Default size if conversion fails
+                if not generate_qr_code(attendee_id, qr_path, qr_size, 30):
                     update_sheet_cell(sheets_service, spreadsheet_id, config.MAIN_SHEET_NAME, i, COLUMN_INDICES[config.COL_TICKET_STATUS], "Failed (QR)")
                     continue
 
@@ -456,8 +462,8 @@ def main():
                     update_sheet_cell(sheets_service, spreadsheet_id, config.MAIN_SHEET_NAME, i, COLUMN_INDICES[config.COL_TICKET_STATUS], "Failed (Image)")
                     continue
 
-                upload_file_to_drive(drive_service, qr_path, qr_codes_folder_id, qr_filename)
-                upload_file_to_drive(drive_service, ticket_path, tickets_folder_id, ticket_filename)
+                # upload_file_to_drive(drive_service, qr_path, qr_codes_folder_id, qr_filename)
+                # upload_file_to_drive(drive_service, ticket_path, tickets_folder_id, ticket_filename)
 
                 update_sheet_cell(sheets_service, spreadsheet_id, config.MAIN_SHEET_NAME, i, COLUMN_INDICES[config.COL_TICKET_STATUS], "Generated")
                 mongo_client.update_attendee_field(attendee_id, config.COL_TICKET_STATUS, "Generated")
