@@ -23,6 +23,7 @@ import http.server
 import socketserver
 from urllib.parse import urlparse
 from PIL import Image, ImageDraw, ImageFont
+from html import escape
 
 # Google API client and errors
 from googleapiclient.errors import HttpError
@@ -91,45 +92,88 @@ class StatusHandler(http.server.SimpleHTTPRequestHandler):
         status_message = f"✅ Event Ticketing System is running.\nLast check: {time.strftime('%Y-%m-%d %H:%M:%S')}"
         self.wfile.write(status_message.encode('utf-8'))
 
+    
     def send_attendees_response(self):
         """Fetches and returns all attendees from MongoDB."""
         try:
-            # CORRECTED: Use find_attendees_by_query with an empty dict to get all
             attendees = mongo_client.find_attendees_by_query({})
+
+            additional_columns = [
+                "Vertical",
+                "Panel No",
+                "Shift No",
+                "College Email ID",
+                "Enrollment-No / Roll-No(Same as you filled above)",
+                "Branch",
+                "Linkedin ID",
+                "Github ID",
+                "Your priority for this vertical",
+            ]
+
             sanitized_attendees = []
+
             for attendee in attendees:
-                attendee['_id'] = str(attendee['_id']) # Convert ObjectId to string
-                sanitized_attendees.append({
+                sanitized = {
                     "name": attendee.get(config.COL_NAME),
                     "email": attendee.get(config.COL_EMAIL),
-                    "attendee_id": attendee.get("attendee_id"),
+                    "attendee_id": attendee.get("Attendee ID"),
                     "ticket_status": attendee.get(config.COL_TICKET_STATUS),
-                    "email_status": attendee.get(config.COL_EMAIL_STATUS)
-                })
-            self.send_json_response(sanitized_attendees)
-        except Exception as e:
-            self.send_error(500, f"Error fetching attendees: {e}")
-            log_error(f"API Error fetching attendees: {e}")
+                    "email_status": attendee.get(config.COL_EMAIL_STATUS),
+                }
 
+                # Include all additional attendee details.
+                for column in additional_columns:
+                    sanitized[column] = attendee.get(column, "")
+
+                sanitized_attendees.append(sanitized)
+
+            self.send_json_response(sanitized_attendees)
+
+        except Exception as e:
+            log_error(f"API Error fetching attendees: {e}")
+            self.send_error(500, "Error fetching attendees")
+
+
+        
     def send_unsent_response(self):
-        """Fetches and returns attendees with unsent emails."""
+        """Fetches attendees with unsent emails."""
         try:
             unsent = mongo_client.find_attendees_by_query(
                 {config.COL_EMAIL_STATUS: {"$ne": "Sent"}}
             )
+
+            additional_columns = [
+                "Vertical",
+                "Panel No",
+                "Shift No",
+                "College Email ID",
+                "Enrollment-No / Roll-No(Same as you filled above)",
+                "Branch",
+                "Linkedin ID",
+                "Github ID",
+                "Your priority for this vertical",
+            ]
+
             sanitized_unsent = []
+
             for attendee in unsent:
-                attendee['_id'] = str(attendee['_id'])
-                sanitized_unsent.append({
+                sanitized = {
                     "name": attendee.get(config.COL_NAME),
                     "email": attendee.get(config.COL_EMAIL),
-                    "attendee_id": attendee.get("attendee_id"),
-                    "email_status": attendee.get(config.COL_EMAIL_STATUS)
-                })
+                    "attendee_id": attendee.get("Attendee ID"),
+                    "email_status": attendee.get(config.COL_EMAIL_STATUS),
+                }
+
+                for column in additional_columns:
+                    sanitized[column] = attendee.get(column, "")
+
+                sanitized_unsent.append(sanitized)
+
             self.send_json_response(sanitized_unsent)
+
         except Exception as e:
-            self.send_error(500, f"Error fetching unsent list: {e}")
             log_error(f"API Error fetching unsent list: {e}")
+            self.send_error(500, "Error fetching unsent list")
 
 
 def run_web_server(port=8000):
@@ -275,7 +319,7 @@ def create_ticket_image(output_path: str, name: str, qr_code_path: str) -> bool:
         text_x = int(config.DETECTED_NAME_TEXT_X_POS or base_img.width / 2)
 
         # Center the text horizontally and draw it
-        draw.text((text_x, text_y), name, font=font, fill=config.TEXT_COLOR or "black", anchor="mt")
+        #draw.text((text_x, text_y), name, font=font, fill=config.TEXT_COLOR or "black", anchor="mt")
 
         # --- Position and paste the QR code ---
         qr_img = Image.open(qr_code_path).convert("RGBA")
@@ -297,37 +341,68 @@ def create_ticket_image(output_path: str, name: str, qr_code_path: str) -> bool:
         log_error(f"❌ Error creating ticket image: {e}")
         return False
 
-def send_ticket_email(recipient_email: str, recipient_name: str, ticket_file_path: str) -> bool:
-    """Sends an email with the generated ticket attached."""
+
+def send_ticket_email(recipient_email: str, recipient_name: str, ticket_file_path: str, panel: str = "", vertical: str = "", shift: str = "" ) -> bool:
+    """Send a personalized HTML email with the ticket attached."""
+
     try:
-        local_email_path = download_file(config.EMAIL_MESSAGE_PATH, "temp/email_message.html")
+        os.makedirs("temp", exist_ok=True)
+        local_email_path = download_file(
+            config.EMAIL_MESSAGE_PATH,
+            "temp/email_message.html"
+        )
+
         if not local_email_path:
             return False
 
-        with open(local_email_path, 'r', encoding='utf-8') as f:
+        with open(local_email_path, "r", encoding="utf-8") as f:
             message_template = f.read()
 
-        email_body = message_template.replace('{name}', recipient_name)
-        msg = MIMEMultipart()
-        msg['From'] = config.SENDER_EMAIL or ""
-        msg['To'] = recipient_email
-        msg['Subject'] = "Your Event E-Ticket is Here!"
-        # CORRECTED: Send email as HTML
-        msg.attach(MIMEText(email_body, 'html'))
+        # Replace every occurrence of each placeholder.
+        replacements = {
+            "{{Name}}": escape(str(recipient_name or "")),
+            "{{Panel}}": escape(str(panel or "")),
+            "{{Vertical}}": escape(str(vertical or "")),
+            "{{Shift}}": escape(str(shift or "")),
+        }
 
-        with open(ticket_file_path, 'rb') as fp:
+        email_body = message_template
+        for placeholder, value in replacements.items():
+            email_body = email_body.replace(placeholder, value)
+
+        msg = MIMEMultipart()
+        msg["From"] = config.SENDER_EMAIL or ""
+        msg["To"] = recipient_email
+        msg["Subject"] = "GDGoC IET DAVV Interview Invitation 🎟️"
+
+        msg.attach(MIMEText(email_body, "html", "utf-8"))
+
+        # Attach the generated ticket image.
+        with open(ticket_file_path, "rb") as fp:
             img = MIMEImage(fp.read(), _subtype="png")
-            img.add_header('Content-Disposition', 'attachment', filename=os.path.basename(ticket_file_path))
+            img.add_header(
+                "Content-Disposition",
+                "attachment",
+                filename=os.path.basename(ticket_file_path)
+            )
             msg.attach(img)
 
-        with smtplib.SMTP_SSL('smtp.gmail.com', 465) as smtp:
-            smtp.login(config.SENDER_EMAIL or "", config.SENDER_APP_PASSWORD or "")
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
+            smtp.login(
+                config.SENDER_EMAIL or "",
+                config.SENDER_APP_PASSWORD or ""
+            )
             smtp.send_message(msg)
-        print(f"✅ Email with ticket successfully sent to {recipient_email}.")
+
+        print(f"✅ Email successfully sent to {recipient_email}.")
         return True
+
     except Exception as e:
-        log_error(f"❌ Error sending email to {recipient_email}: {e}")
+        log_error(
+            f"❌ Error sending email to {recipient_email}: {e}"
+        )
         return False
+
 
 def get_value_safe(row: list, col_idx: int) -> str:
     """Safely retrieves a value from a list (sheet row)."""
@@ -386,12 +461,57 @@ def main():
                 time.sleep(config.POLLING_INTERVAL_SECONDS)
                 continue
 
-            required_columns = [config.COL_NAME, config.COL_EMAIL, config.COL_TICKET_STATUS, config.COL_EMAIL_STATUS, "Attendee ID"]
-            for col_name in required_columns:
-                if col_name not in headers:
-                    log_error(f"❌ CRITICAL: Column '{col_name}' not found in sheet. Exiting.")
-                    exit(1)
-                COLUMN_INDICES[col_name] = headers.index(col_name)
+            
+            additional_columns = [
+                "Vertical",
+                "Panel No",
+                "Shift No",
+                "College Email ID",
+                "Enrollment-No / Roll-No(Same as you filled above)",
+                "Branch",
+                "Linkedin ID",
+                "Github ID",
+                "Your priority for this vertical",
+            ]
+
+            # Only original columns are mandatory.
+            required_columns = [
+                config.COL_NAME,
+                config.COL_EMAIL,
+                config.COL_TICKET_STATUS,
+                config.COL_EMAIL_STATUS,
+                "Attendee ID",
+            ]
+
+            missing_columns = [
+                col for col in required_columns if col not in headers
+            ]
+
+            if missing_columns:
+                log_error(
+                    f"❌ CRITICAL: Required columns missing: "
+                    f"{', '.join(missing_columns)}. Exiting."
+                )
+                exit(1)
+
+            # Create indices for all columns that exist.
+            COLUMN_INDICES.clear()
+            COLUMN_INDICES.update({
+                col: headers.index(col) for col in headers
+            })
+
+            # Optional columns may be missing.
+            missing_optional_columns = [
+                col for col in additional_columns if col not in headers
+            ]
+
+            if missing_optional_columns:
+                log_error(
+                    f"⚠️ Optional columns missing: "
+                    f"{', '.join(missing_optional_columns)}. "
+                    f"Continuing without them."
+                )
+
 
             if not sheet_data:
                 print("No data rows found. Waiting for new entries...")
@@ -418,7 +538,7 @@ def main():
 
                 if existing_attendee:
                     print(f"↪️ Found existing attendee in DB for email: {email} and name: {name}")
-                    attendee_id = existing_attendee.get("attendee_id")
+                    attendee_id = existing_attendee.get("Attendee ID")
                     sheet_attendee_id = get_value_safe(row, COLUMN_INDICES["Attendee ID"]).strip()
                     if sheet_attendee_id != attendee_id:
                         print(f"⚠️ Sheet has incorrect ID. Updating sheet with correct ID: {attendee_id}")
@@ -430,7 +550,7 @@ def main():
                     if id_update_success:
                         try:
                             full_attendee_data = {header: get_value_safe(row, idx) for idx, header in enumerate(headers)}
-                            full_attendee_data['attendee_id'] = attendee_id
+                            full_attendee_data['Attendee ID'] = attendee_id
                             full_attendee_data[config.COL_TICKET_STATUS] = 'Issued'
                             full_attendee_data[config.COL_EMAIL_STATUS] = 'Pending'
                             mongo_client.insert_full_attendee(full_attendee_data)
@@ -452,7 +572,7 @@ def main():
                     qr_size = int(config.DETECTED_QR_CODE_TARGET_SIZE or 100)
                 except (ValueError, TypeError):
                     qr_size = 100 # Default size if conversion fails
-                if not generate_qr_code(attendee_id, qr_path, qr_size, 30):
+                if not generate_qr_code(attendee_id, qr_path, qr_size, 0):
                     update_sheet_cell(sheets_service, spreadsheet_id, config.MAIN_SHEET_NAME, i, COLUMN_INDICES[config.COL_TICKET_STATUS], "Failed (QR)")
                     continue
 
@@ -470,7 +590,19 @@ def main():
                 update_sheet_cell(sheets_service, spreadsheet_id, config.MAIN_SHEET_NAME, i, COLUMN_INDICES[config.COL_EMAIL_STATUS], "Sending...")
                 mongo_client.update_attendee_field(attendee_id, config.COL_EMAIL_STATUS, "Sending...")
 
-                if send_ticket_email(email, name, ticket_path):
+                def get_optional_column_value(row: list, column_name: str) -> str:
+                    """Return a cell value if the optional column exists."""
+                    col_idx = COLUMN_INDICES.get(column_name)
+
+                    if col_idx is None:
+                        return ""
+
+                    return str(get_value_safe(row, col_idx)).strip()
+                
+                panel = get_optional_column_value(row, "Panel No")
+                vertical = get_optional_column_value(row, "Vertical")
+                shift = get_optional_column_value(row, "Shift No")
+                if send_ticket_email(email,name,ticket_path, panel=panel, vertical=vertical, shift=shift):
                     update_sheet_cell(sheets_service, spreadsheet_id, config.MAIN_SHEET_NAME, i, COLUMN_INDICES[config.COL_TICKET_STATUS], "Sent")
                     update_sheet_cell(sheets_service, spreadsheet_id, config.MAIN_SHEET_NAME, i, COLUMN_INDICES[config.COL_EMAIL_STATUS], "Sent")
                     mongo_client.update_attendee_field(attendee_id, config.COL_TICKET_STATUS, "Sent")
