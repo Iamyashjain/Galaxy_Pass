@@ -1,5 +1,7 @@
 # Ignore virtual environment folder
 venv/
+__pycache__/
+LICENSE
 
 # Ignore temporary files created by the script
 temp/

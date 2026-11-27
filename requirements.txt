@@ -4,6 +4,7 @@ google-auth-httplib2
 
 Pillow
 qrcode
+matplotlib
 
 requests
 
