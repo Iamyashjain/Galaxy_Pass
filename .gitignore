@@ -12,7 +12,7 @@ temp/
 .vscode/
 
 # Ignore common Python compiled files
-__pycache__/
+
 *.pyc
 *.ipynb_checkpoints/
 
