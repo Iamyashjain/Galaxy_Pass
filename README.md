@@ -1,4 +1,4 @@
-# **Automated Event Ticketing System(OLD Version Updating Soon)**
+# **Automated Event Ticketing System **
 
 This Python-based solution provides an end-to-end automation for event ticketing and attendance management, leveraging Google Workspace services. It streamlines the process from attendee registration to personalized ticket delivery and automated attendance marking.
 
