@@ -78,7 +78,7 @@ Follow these steps to get your system up and running:
 
 ### **1\. Clone the Repository**
 
-git clone https://github.com/UthkarshMandloi/Automated\_Tickiting\_System.git  
+git clone 
 cd Automated_Tickiting_System
 
 ### **2\. Set Up Python Virtual Environment**
